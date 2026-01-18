@@ -12,21 +12,28 @@ import math
 
 
 class HeadAblator:
-    def __init__(self, model):
+    def __init__(self, model, rescale=False):
         self.model = model
         self.hooks = []
         self.ablated_heads = set()  # (layer_idx, head_idx)
         self.n_layer = model.hparams.n_layer
         self.n_head = model.hparams.n_head
         self.head_size = model.hparams.n_embd // model.hparams.n_head
+        self.rescale = rescale
 
     def _get_ablation_hook(self, head_idx):
         def hook(module, input):
-            # input is a tuple, first element is (B, T, C)
             x = input[0]
+            x_new = x.clone()
+            if self.rescale:
+                # Rescale the entire residual update from this layer
+                # Since H heads contribute, and we ablate 1, we rescale by (H-1)/H
+                scale =  self.n_head /(self.n_head - 1)
+                x_new = x_new * scale
+
             start = head_idx * self.head_size
             end = (head_idx + 1) * self.head_size
-            x_new = x.clone()
+            # Zero out the specific head (it was already rescaled above, but we zero it out anyway)
             x_new[:, :, start:end] = 0
             return (x_new,)
 
@@ -151,7 +158,13 @@ def main():
     # Validation data config
     parser.add_argument("--min_digits", type=int, default=1)
     parser.add_argument("--max_digits", type=int, default=10)
-    parser.add_argument("--n_operands", type=int, default=2)
+    parser.add_argument("--min_operands", type=int, default=2)
+    parser.add_argument("--max_operands", type=int, default=2)
+    parser.add_argument(
+        "--rescale",
+        action="store_true",
+        help="Rescale the remaining heads by (H-1)/H when one is ablated",
+    )
 
     args = parser.parse_args()
 
@@ -161,6 +174,10 @@ def main():
     dm = AdditionDataModule(
         min_train_digits=args.min_digits,
         max_train_digits=args.max_digits,
+        min_operands=args.min_operands,
+        max_operands=args.max_operands,
+        max_val_digits=args.max_digits,
+        max_val_operands=args.max_operands,
         batch_size=args.batch_size,
         explicit_carry=getattr(model.hparams, "explicit_carry", True),
     )
@@ -171,7 +188,7 @@ def main():
         else dm.val_dataloader()
     )
 
-    ablator = HeadAblator(model)
+    ablator = HeadAblator(model, rescale=args.rescale)
     results, baseline = ablator.sweep_heads(
         val_loader, device=args.device, max_batches=args.max_batches
     )

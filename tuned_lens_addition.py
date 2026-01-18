@@ -226,6 +226,104 @@ class TunedLens:
             print(f"Saving Tuned Lens to {self.save_path}...")
             torch.save(self.translators.state_dict(), self.save_path)
 
+    @torch.no_grad()
+    def validate(self, dataloader):
+        """
+        Evaluates the accuracy of each layer's predictions on a dataloader.
+        Returns metrics grouped by config_idx.
+        """
+        self.translators.eval()
+
+        layer_ids = [f"Layer {l - 1}" for l in range(self.n_layer + 1)] + [
+            "Model Final"
+        ]
+        # config_results: config_idx -> layer_id -> {metrics}
+        config_results = {}
+
+        for batch in tqdm(dataloader, desc="Validating"):
+            # SequentialMultiOperandAdditionDataset yields (x, y, p1, p2, p3, config_idx)
+            idx, targets, pos1_ids, pos2_ids, pos3_ids, config_idx = [
+                b.to(self.device) if isinstance(b, torch.Tensor) else b for b in batch
+            ]
+            B, T = idx.shape
+
+            # config_idx might be a tensor or a list if batching is weird,
+            # but Sequential yields it as is. In DataLoader it will be a tensor of shape (B,)
+            if isinstance(config_idx, torch.Tensor):
+                c_idx = config_idx[0].item()
+            else:
+                c_idx = config_idx
+
+            if c_idx not in config_results:
+                config_results[c_idx] = {
+                    lid: {
+                        "correct_tokens": 0,
+                        "total_tokens": 0,
+                        "correct_sequences": 0,
+                        "total_sequences": 0,
+                    }
+                    for lid in layer_ids
+                }
+
+            h_list, final_logits = self.get_hidden_states(
+                idx, pos1_ids, pos2_ids, pos3_ids
+            )
+
+            is_first_eq = (idx == self.eq_token) & (pos3_ids == 1)
+            is_scratchpad_or_res = pos3_ids >= 2
+            keep_mask = is_first_eq | is_scratchpad_or_res
+            valid_acc_mask = (targets != self.pad_token) & keep_mask
+
+            def compute_accs(logits, layer_label, config_idx_val):
+                preds = torch.argmax(logits, dim=-1)
+                correct = preds == targets
+
+                correct_tokens = (correct & valid_acc_mask).sum().item()
+                total_tokens = valid_acc_mask.sum().item()
+
+                row_correct = (correct | (~valid_acc_mask)).all(dim=1)
+                correct_sequences = row_correct.sum().item()
+                total_sequences = B
+
+                m = config_results[config_idx_val][layer_label]
+                m["correct_tokens"] += correct_tokens
+                m["total_tokens"] += total_tokens
+                m["correct_sequences"] += correct_sequences
+                m["total_sequences"] += total_sequences
+
+            for l in range(self.n_layer + 1):
+                h_l = h_list[l]
+                h_hat = self.translators[l](h_l)
+                logits_l = self.model.lm_head(self.model.ln_f(h_hat))
+                compute_accs(logits_l, f"Layer {l - 1}", c_idx)
+
+            compute_accs(final_logits, "Model Final", c_idx)
+
+        # Final aggregation
+        final_metrics = {}
+        for c_idx, layers in config_results.items():
+            final_metrics[c_idx] = {}
+            for lid, m in layers.items():
+                token_acc = (
+                    m["correct_tokens"] / m["total_tokens"]
+                    if m["total_tokens"] > 0
+                    else 0
+                )
+                seq_acc = (
+                    m["correct_sequences"] / m["total_sequences"]
+                    if m["total_sequences"] > 0
+                    else 0
+                )
+                final_metrics[c_idx][lid] = {"token_acc": token_acc, "seq_acc": seq_acc}
+
+        return final_metrics
+
+    def save(self):
+        # Save
+        if self.save_path:
+            print(f"Saving Tuned Lens to {self.save_path}...")
+            torch.save(self.translators.state_dict(), self.save_path)
+
     def encode_equation(self, equation_string):
         """
         Encodes an equation string into tokens and positional IDs (P1, P2, P3).
@@ -322,7 +420,8 @@ class TunedLens:
 
                 if top_k > 1:
                     lines = [
-                        f"{self.itos[idx]} ({p:.1%})" for p, idx in zip(top_v, top_i)
+                        f"{self.itos[idx_next]} ({p:.1%})"
+                        for p, idx_next in zip(top_v, top_i)
                     ]
                     step_results[layer_label] = "\n".join(lines)
                 elif show_probs:
@@ -342,7 +441,9 @@ class TunedLens:
             f_i = f_i[0].tolist()
 
             if top_k > 1:
-                lines = [f"{self.itos[idx]} ({p:.1%})" for p, idx in zip(f_v, f_i)]
+                lines = [
+                    f"{self.itos[idx_next]} ({p:.1%})" for p, idx_next in zip(f_v, f_i)
+                ]
                 step_results["Model Final"] = "\n".join(lines)
             elif show_probs:
                 step_results["Model Final"] = f"{self.itos[f_i[0]]} ({f_v[0]:.1%})"
@@ -446,6 +547,14 @@ def main():
         choices=["tuned", "logit"],
         help="Lens method to use",
     )
+    parser.add_argument("--validate", action="store_true", help="Run validation")
+    parser.add_argument("--min_val_digits", type=int, default=1)
+    parser.add_argument("--max_val_digits", type=int, default=15)
+    parser.add_argument("--val_step", type=int, default=3)
+    parser.add_argument("--min_val_operands", type=int, default=2)
+    parser.add_argument("--max_val_operands", type=int, default=5)
+    parser.add_argument("--val_operand_step", type=int, default=1)
+    parser.add_argument("--val_samples", type=int, default=128)
 
     args = parser.parse_args()
 
@@ -475,13 +584,57 @@ def main():
         lens.train(train_loader, max_steps=args.max_steps, lr=args.lr)
 
     # Visualize
-    lens.visualize_trajectory(
-        args.equation,
-        method=args.method,
-        theoretical_no_carry=args.no_carry,
-        show_probs=args.show_probs,
-        top_k=args.top_k,
-    )
+    if not args.validate:
+        lens.visualize_trajectory(
+            args.equation,
+            method=args.method,
+            theoretical_no_carry=args.no_carry,
+            show_probs=args.show_probs,
+            top_k=args.top_k,
+        )
+
+    if args.validate:
+        print("\n--- Running Intermediate Layer Validation ---")
+        dm = AdditionDataModule(
+            min_val_digits=args.min_val_digits,
+            max_val_digits=args.max_val_digits,
+            val_step=args.val_step,
+            min_val_operands=args.min_val_operands,
+            max_val_operands=args.max_val_operands,
+            val_operand_step=args.val_operand_step,
+            val_samples=args.val_samples,
+            batch_size=args.batch_size,
+            explicit_carry=getattr(lens.model.hparams, "explicit_carry", True),
+        )
+        dm.setup()
+
+        val_loader = dm.val_dataloader()
+        val_names = dm.val_config_names
+
+        # We'll collect all results and print a big table
+        # Structure: c_idx -> layer_id -> {metrics}
+        all_metrics = lens.validate(val_loader)
+
+        # Print results table
+        console = Console()
+        layer_ids = [f"Layer {l - 1}" for l in range(lens.n_layer + 1)] + [
+            "Model Final"
+        ]
+        for metric_type in ["token_acc", "seq_acc"]:
+            table = Table(title=f"Intermediate Layer Validation ({metric_type})")
+            table.add_column("Config", justify="left", style="cyan")
+            for lid in layer_ids:
+                table.add_column(lid, justify="right")
+
+            for c_idx, name in enumerate(val_names):
+                if c_idx not in all_metrics:
+                    continue
+                row = [name]
+                for lid in layer_ids:
+                    val = all_metrics[c_idx][lid][metric_type]
+                    row.append(f"{val:.4f}")
+                table.add_row(*row)
+            console.print(table)
 
 
 if __name__ == "__main__":

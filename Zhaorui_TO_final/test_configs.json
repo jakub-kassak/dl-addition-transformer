@@ -1,0 +1,64 @@
+[{
+    "name": "1D-APE-Absolute",
+    "ckpt_path": "/home/zhgong/experiments/APE_Abs_run_01/checkpoints/last.ckpt",
+    "encoding_type": "1d",
+    "dataset_type": "absolute",
+    "pos_emb_type": "learned"
+  },
+  {
+    "name": "1D-APE-PositionCoupling",
+    "ckpt_path": "/home/zhgong/experiments/APE_PC_run_05/checkpoints/last.ckpt",
+    "encoding_type": "1d",
+    "dataset_type": "position_coupling",
+    "pos_emb_type": "learned"
+  },
+  {
+    "name": "1D-RoPE-Absolute",
+    "ckpt_path": "/home/zhgong/experiments/RoPE_Abs_run_01/checkpoints/last.ckpt",
+    "encoding_type": "1d",
+    "dataset_type": "absolute",
+    "pos_emb_type": "rope"
+  },
+  {
+    "name": "1D-RoPE-PositionCoupling",
+    "ckpt_path": "/home/zhgong/experiments/RoPE_PC_run_01/checkpoints/last.ckpt",
+    "encoding_type": "1d",
+    "dataset_type": "position_coupling",
+    "pos_emb_type": "rope"
+  },
+  {
+    "name": "2D-APE-ExplicitCarry-2H2L",
+    "ckpt_path": "/home/zhgong/experiments/APE_2D_run_01/checkpoints/last.ckpt",
+    "encoding_type": "2d"
+  },
+  {
+    "name": "2D-Mixed-NoCarry-2H2L",
+    "ckpt_path": "/home/zhgong/experiments/MixedPE_2D_run_L2_H2_nocarry/last.ckpt",
+    "encoding_type": "2d"
+  },
+  {
+    "name": "2D-Mixed-NoCarry-4H6L",
+    "ckpt_path": "/home/zhgong/experiments/MixedPE_2D_run_L6_H4_nocarry/last.ckpt",
+    "encoding_type": "2d"
+  },
+  {
+    "name": "2D-Mixed-ExplicitCarry-2H2L",
+    "ckpt_path": "/home/zhgong/experiments/MixedPE_2D_run_03_2h2l/checkpoints/last.ckpt",
+    "encoding_type": "2d"
+  },
+  {
+    "name": "2D-Mixed-ExplicitCarry-2H4L",
+    "ckpt_path": "/home/zhgong/experiments/MixedPE_2D_run_07_2h4l/checkpoints/last.ckpt",
+    "encoding_type": "2d"
+  },
+  {
+    "name": "2D-Mixed-ExplicitCarry-4H2L",
+    "ckpt_path": "/home/zhgong/experiments/MixedPE_2D_run_06_4h2l/checkpoints/last.ckpt",
+    "encoding_type": "2d"
+  },
+  {
+    "name": "2D-Mixed-ExplicitCarry-4H6L",
+    "ckpt_path": "/home/zhgong/experiments/MixedPE_2D_run_04_4h6l/checkpoints/last.ckpt",
+    "encoding_type": "2d"
+  }
+]

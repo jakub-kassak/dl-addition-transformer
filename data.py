@@ -123,6 +123,134 @@ def construct_addition_batch(
     return full_seq, pos1, pos2, pos3
 
 
+def construct_two_operand_batch(operands_digits, stoi, explicit_carry=True):
+    """
+    Constructs batch for A + B = S format.
+    A, B: MSD first (a_L ... a_1).
+    S: LSD first (s_1 ... s_{L+1}).
+    Pos Encodings returned:
+      pos1: Role (1=A, 2=B, 3=S)
+      pos2: Significance (10^i -> i)
+      pos3: Unused (set to 0 for consistency, or maybe used for segment types if needed)
+            Let's use expected conventions:
+            Input tokens: pos3=1 ? No, let's strictly follow the new 2D/3D definitions.
+            User defined DO+OR as (digit offset, operand).
+            DO=pos2, OR=pos1.
+            So pos3 is unused for the new encodings, but we keep it compatible.
+    """
+    B_size = operands_digits[0].shape[0]
+    # We assume all operands have same max_len due to padding in generate_batch
+    # But usually generate_batch pads to max_len.
+    # operands_digits is a list of tensors.
+
+    A = operands_digits[0]  # (B, max_dig)
+    B_op = operands_digits[1]  # (B, max_dig)
+
+    # Calculate Sum
+    # We need to do the addition logic.
+    # Note: A and B are padded with 0s at the front (MSB).
+    # We want to iterate LSB first for addition.
+    # A and B are (Batch, L). indices 0..L-1.
+    # index L-1 is LSB ($10^0$). index 0 is MSB.
+
+    L = A.shape[1]
+
+    # Perform addition
+    carry = torch.zeros(B_size, dtype=torch.long)
+    s_digits = []
+
+    for i in range(L - 1, -1, -1):
+        da = A[:, i]
+        db = B_op[:, i]
+        total = da + db + carry
+        carry = total // 10
+        if not explicit_carry:
+            total %= 10
+        s_digits.append(total)  # LSB first
+
+    # Final carry
+    # If explicit_carry is True, the last s_digit might include >9 if it wasn't modulo-ed?
+    # No, inside loop we stored `total`.
+    # If implicit (not explicit_carry), we did total %= 10.
+    # If explicit, `total` can be up to 19+9 (carry)? No carry is max 1. 9+9+1=19.
+    # So `total` is in [0, 19].
+    # But wait, the loop output `s_digits` are the result digits.
+    # Should there be a final carry?
+    # "s_1, ..., s_{L+1}". The sequence has length L+1.
+    # The L+1-th digit is the final carry.
+    s_digits.append(carry)
+
+    # s_digits is [s_1, s_2, ..., s_{L+1}] (Indices 1-based in math, 0-based in list)
+
+    plus_token = stoi["+"]
+    eq_token = stoi["="]
+
+    # Construct sequence tensors
+    # x = [a_L...a_1, +, b_L...b_1, =, s_1...s_{L+1}]
+    # Note: A is [p_L...p_{L-MaxDigits+1}...p_1] but padded?
+    # operands_digits from generate_batch are padded at front.
+    # so A = [0, 0, ..., a_k, ..., a_1].
+    # We just take them as is.
+
+    # Define Tensors list
+    seq_list = []
+    p1_list = []  # Role
+    p2_list = []  # Significance
+    p3_list = []  # Legacy/Unused
+
+    # --- Operand A ---
+    # Role = 1
+    # Significance: index L down to 1?
+    # A is (B, L). The generic L matches the tensor width.
+    # sigs: L, L-1, ..., 1.
+    seq_list.append(A)
+    p1_list.append(torch.full((B_size, L), 1, dtype=torch.long))
+    p2_list.append(torch.arange(L, 0, -1).unsqueeze(0).expand(B_size, -1))
+    p3_list.append(torch.zeros((B_size, L), dtype=torch.long))
+
+    # --- Plus ---
+    seq_list.append(torch.full((B_size, 1), plus_token, dtype=torch.long))
+    p1_list.append(
+        torch.full((B_size, 1), 2, dtype=torch.long)
+    )  # Role 0 for sep? Or 1?
+    # User said: operand \in {1, 2, 3}. Separators undefined.
+    # Let's use 0 for separators.
+    p2_list.append(torch.zeros((B_size, 1), dtype=torch.long))
+    p3_list.append(torch.zeros((B_size, 1), dtype=torch.long))
+
+    # --- Operand B ---
+    # Role = 2
+    # Significance: L down to 1
+    seq_list.append(B_op)
+    p1_list.append(torch.full((B_size, L), 2, dtype=torch.long))
+    p2_list.append(torch.arange(L, 0, -1).unsqueeze(0).expand(B_size, -1))
+    p3_list.append(torch.zeros((B_size, L), dtype=torch.long))
+
+    # --- Equal ---
+    seq_list.append(torch.full((B_size, 1), eq_token, dtype=torch.long))
+    p1_list.append(torch.full((B_size, 1), 3, dtype=torch.long))
+    p2_list.append(torch.full((B_size, 1), 0, dtype=torch.long))
+    p3_list.append(torch.zeros((B_size, 1), dtype=torch.long))
+
+    # --- Result S ---
+    # Role = 3
+    # Significance: 1 up to L+1
+    # s_digits is list of tensors (B,), length L+1
+    S = torch.stack(s_digits, dim=1)  # (B, L+1)
+    seq_list.append(S)
+    p1_list.append(torch.full((B_size, L + 1), 3, dtype=torch.long))
+    p2_list.append(torch.arange(1, L + 2).unsqueeze(0).expand(B_size, -1))
+    p3_list.append(torch.zeros((B_size, L + 1), dtype=torch.long))
+
+    # Concat
+    full_seq = torch.cat(seq_list, dim=1)
+    pos1 = torch.cat(p1_list, dim=1)
+    pos2 = torch.cat(p2_list, dim=1)
+    pos3 = torch.cat(p3_list, dim=1)
+
+    return full_seq, pos1, pos2, pos3
+
+
 class MultiOperandAdditionDataset(IterableDataset):
     """
     Generates multi-operand addition examples.
@@ -140,6 +268,7 @@ class MultiOperandAdditionDataset(IterableDataset):
         offset_range=100,
         random_offsets=True,
         explicit_carry=True,
+        two_operand=False,
     ):
         super().__init__()
         self.min_digits = min_digits
@@ -151,6 +280,7 @@ class MultiOperandAdditionDataset(IterableDataset):
         self.offset_range = offset_range
         self.random_offsets = random_offsets
         self.explicit_carry = explicit_carry
+        self.two_operand = two_operand
 
         # Vocab: 0-19 (digits+carry), +, =, >, #
         self.chars = [str(i) for i in range(20)] + ["+", "=", ">", "#"]
@@ -202,13 +332,18 @@ class MultiOperandAdditionDataset(IterableDataset):
                 full_d = torch.cat([padding, d], dim=1)
                 operands_digits.append(full_d)
 
-            full_seq, pos1, pos2, pos3 = construct_addition_batch(
-                operands_digits,
-                self.stoi,
-                random_offsets=self.random_offsets,
-                offset_range=self.offset_range,
-                explicit_carry=self.explicit_carry,
-            )
+            if self.two_operand:
+                full_seq, pos1, pos2, pos3 = construct_two_operand_batch(
+                    operands_digits, self.stoi, explicit_carry=self.explicit_carry
+                )
+            else:
+                full_seq, pos1, pos2, pos3 = construct_addition_batch(
+                    operands_digits,
+                    self.stoi,
+                    random_offsets=self.random_offsets,
+                    offset_range=self.offset_range,
+                    explicit_carry=self.explicit_carry,
+                )
 
             x = full_seq[:, :-1]
             y = full_seq[:, 1:]
@@ -289,6 +424,8 @@ class SequentialMultiOperandAdditionDataset(IterableDataset):
         offset_range=100,
         random_offsets=True,
         explicit_carry=True,
+        two_operand=False,
+        val_lengths=None,
     ):
         super().__init__()
         self.configurations = configurations
@@ -298,6 +435,8 @@ class SequentialMultiOperandAdditionDataset(IterableDataset):
         self.offset_range = offset_range
         self.random_offsets = random_offsets
         self.explicit_carry = explicit_carry
+        self.two_operand = two_operand
+        self.val_lengths = val_lengths
 
         # Reuse the logic/vocab from the main dataset
         # We can just instantiate a helper object or copy logic.
@@ -317,6 +456,7 @@ class SequentialMultiOperandAdditionDataset(IterableDataset):
             offset_range=offset_range,
             random_offsets=random_offsets,
             explicit_carry=explicit_carry,
+            two_operand=two_operand,
         )
 
         self.vocab_size = self.template_ds.vocab_size
@@ -380,6 +520,8 @@ class AdditionDataModule(pl.LightningDataModule):
         curriculum_operands_start=None,
         explicit_carry=True,
         val_samples=None,
+        two_operand=False,
+        val_lengths=None,
     ):
         super().__init__()
         self.save_hyperparameters()
@@ -397,6 +539,7 @@ class AdditionDataModule(pl.LightningDataModule):
             offset_range=self.hparams.offset_range,
             random_offsets=self.hparams.random_offsets,
             explicit_carry=self.hparams.explicit_carry,
+            two_operand=self.hparams.two_operand,
         )
 
         # Normalize curriculum start immediately
@@ -442,12 +585,15 @@ class AdditionDataModule(pl.LightningDataModule):
         val_step_ops = self.hparams.val_operand_step
 
         # 1. Lengths Grid
-        lengths = sorted(
-            list(range(min_val_digits, max_val_digits + 1, max(1, val_step_digits)))
-        )
-        if min_val_digits < min_train_digits:
-            lengths.extend(range(min_val_digits, min_train_digits, 1))
-            lengths = sorted(list(set(lengths)))
+        if self.hparams.val_lengths is not None:
+            lengths = sorted(list(set(self.hparams.val_lengths)))
+        else:
+            lengths = sorted(
+                list(range(min_val_digits, max_val_digits + 1, max(1, val_step_digits)))
+            )
+            if min_val_digits < min_train_digits:
+                lengths.extend(range(min_val_digits, min_train_digits, 1))
+                lengths = sorted(list(set(lengths)))
 
         # lengths = list(range(1, 6)) + list(range(6, 41, 2))
 
@@ -482,6 +628,7 @@ class AdditionDataModule(pl.LightningDataModule):
             offset_range=self.hparams.offset_range,
             random_offsets=self.hparams.random_offsets,
             explicit_carry=self.hparams.explicit_carry,
+            two_operand=self.hparams.two_operand,
         )
 
         return DataLoader(

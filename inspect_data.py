@@ -1,6 +1,5 @@
-import torch
-from data import AdditionDataModule
 import argparse
+from data import AdditionDataModule
 
 
 def main():
@@ -21,10 +20,23 @@ def main():
         action=argparse.BooleanOptionalAction,
         default=True,
     )
+    parser.add_argument(
+        "--two_operand",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Enable special Two-Operand (A+B=S) mode.",
+    )
+    parser.add_argument(
+        "--encoding_mode",
+        type=str,
+        default="legacy",
+        choices=["legacy", "SI", "DO", "DO_OR"],
+        help="Positional encoding strategy.",
+    )
     args = parser.parse_args()
 
     print(
-        f"--- Data Inspection (L={args.min_digits}-{args.max_digits}, N={args.min_operands}-{args.max_operands}, mode={args.data_mode}, explicit_carry={args.explicit_carry}) ---"
+        f"--- Data Inspection (L={args.min_digits}-{args.max_digits}, N={args.min_operands}-{args.max_operands}, mode={args.data_mode}, explicit_carry={args.explicit_carry}, two_operand={args.two_operand}) ---"
     )
 
     # Initialize DataModule
@@ -38,6 +50,7 @@ def main():
         data_mode=args.data_mode,
         random_offsets=args.random_offsets,  # Explicitly enable for inspection
         explicit_carry=args.explicit_carry,
+        two_operand=args.two_operand,
     )
     dm.setup()
 
@@ -59,7 +72,7 @@ def main():
     def decode(indices):
         return " ".join([f"{itos[i.item()]:>2}" for i in indices])
 
-    print(f"\nBatch Shapes:")
+    print("\nBatch Shapes:")
     print(f"x: {x.shape}")
     print(f"y: {y.shape}")
     print(f"p1: {p1.shape}")
@@ -79,9 +92,12 @@ def main():
 
         print(f"y (Target):  {seq_y}")
         print(f"x  (Input):  {seq_x}")
-        print(f"p1 (Block):  {' '.join(f'{p:>2}' for p in p1[i].tolist())}")
-        print(f"p2 (Digit):  {' '.join(f'{p:>2}' for p in p2[i].tolist())}")
-        print(f"p3  (Type):  {' '.join(f'{p:>2}' for p in p3[i].tolist())}")
+        print(f"p1 (Role) :  {' '.join(f'{p:>2}' for p in p1[i].tolist())}")
+        print(f"p2 (Sig)  :  {' '.join(f'{p:>2}' for p in p2[i].tolist())}")
+        if args.encoding_mode == "SI":
+            si_ids = list(range(x.shape[1]))
+            print(f"p_si (Idx):  {' '.join(f'{p:>2}' for p in si_ids)}")
+        print(f"p3 (Type) :  {' '.join(f'{p:>2}' for p in p3[i].tolist())}")
 
         # Positional Encodings
         tokens_x = [itos[idx.item()] for idx in x[i]]

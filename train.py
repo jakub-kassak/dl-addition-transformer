@@ -263,6 +263,7 @@ def print_data_sample(dm, max_digits, debug_data=False, prefix=""):
         max_operands=dm.hparams.max_operands,
         data_mode=dm.hparams.data_mode,
         explicit_carry=dm.hparams.explicit_carry,
+        two_operand=dm.hparams.two_operand,
     )
     batch = temp_ds.generate_batch()
     x, y, p1, p2, p3 = batch
@@ -282,23 +283,26 @@ def print_data_sample(dm, max_digits, debug_data=False, prefix=""):
         )
 
     # Simple decode for debugging raw tokens
-    decode_raw = lambda l: "".join([f"[{dm.itos[i.item()]}]" for i in l])
+    decode_raw = lambda l: "".join(
+        [
+            f"[{dm.itos[i.item()]}]" if i.item() in dm.itos else f"[?{i.item()}]"
+            for i in l
+        ]
+    )
     print(f"Sample Input (mod 10): {decode_and_mod(x[0])}")
     print(f"Sample Input (raw):    {decode_raw(x[0])}")
+    print("-" * 27)
 
     if debug_data:
-        print(f"Sample Pos1:           {p1[0].tolist()}")
-        print(f"Sample Pos2:           {p2[0].tolist()}")
-        print(f"Sample Pos3:           {p3[0].tolist()}")
         print("\nDetailed Token-Position alignment:")
-        tokens_str = [f"{dm.itos[i.item()]}" for i in x[0]]
-        p1_str = [str(p.item()) for p in p1[0]]
-        p2_str = [str(p.item()) for p in p2[0]]
-        p3_str = [str(p.item()) for p in p3[0]]
-
-        # Simple alignment
-        for t, p1_v, p2_v, p3_v in zip(tokens_str, p1_str, p2_str, p3_str):
-            print(f"  Token: {t:4} | Pos1: {p1_v} | Pos2: {p2_v} | Pos3: {p3_v}")
+        print(f"{'Token':<6} | {'P1 (Role)':<10} | {'P2 (Sig)':<10} | {'P3':<6}")
+        print("-" * 40)
+        for i in range(x.shape[1]):
+            t = dm.itos[x[0, i].item()]
+            v1 = p1[0, i].item()
+            v2 = p2[0, i].item()
+            v3 = p3[0, i].item()
+            print(f"{str(t):<6} | {v1:<10} | {v2:<10} | {v3:<6}")
 
     print("---------------------------\n")
 
@@ -453,6 +457,19 @@ def main():
         help="Defines wheter the numbers should be padded to the same length or not.",
     )
     parser.add_argument(
+        "--two_operand",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Enable special Two-Operand (A+B=S) mode.",
+    )
+    parser.add_argument(
+        "--encoding_mode",
+        type=str,
+        default="legacy",
+        choices=["legacy", "SI", "DO", "DO_OR"],
+        help="Positional encoding strategy.",
+    )
+    parser.add_argument(
         "--explicit_carry",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -470,6 +487,12 @@ def main():
     parser.add_argument(
         "--wandb_entity", type=str, default=None, help="WandB entity/username."
     )
+    parser.add_argument(
+        "--val_lengths",
+        type=str,
+        default=None,
+        help="Comma-separated list of lengths to validate on.",
+    )
 
     args = parser.parse_args()
     args.curriculum_start = (
@@ -485,6 +508,9 @@ def main():
     args.val_samples = (
         args.val_samples if args.val_samples is not None else args.val_batch_size
     )
+
+    if args.val_lengths:
+        args.val_lengths = [int(x) for x in args.val_lengths.split(",")]
 
     pl.seed_everything(args.seed)
 
@@ -510,13 +536,15 @@ def main():
         curriculum_operands_start=args.curriculum_operands_start,
         explicit_carry=args.explicit_carry,
         val_samples=args.val_samples,
+        two_operand=args.two_operand,
+        val_lengths=args.val_lengths,
     )
     dm.setup()
 
     # 2. Model Module
     if args.ckpt_path:
         # Load from checkpoint with hyperparams preserved
-        model = GPTLightningModule.load_from_checkpoint(args.ckpt_path)
+        model = GPTLightningModule.load_from_checkpoint(args.ckpt_path, strict=False)
         print(f"✅ Loaded model from {args.ckpt_path} for validation.")
     else:
         model = GPTLightningModule(
@@ -534,6 +562,7 @@ def main():
             rope_theta=args.rope_theta,
             pos_emb_type=args.pos_emb_type,
             explicit_carry=args.explicit_carry,
+            encoding_mode=args.encoding_mode,
         )
 
     # 2b. Safety Checks
@@ -560,6 +589,15 @@ def main():
         save_last=True,
     )
 
+    # Best Checkpoint Callback (Top 1 only, named "best")
+    best_checkpoint_callback = ModelCheckpoint(
+        dirpath=os.path.join(exp_dir, "checkpoints"),
+        filename="best",
+        monitor="val_avg_seq_acc",
+        mode="max",
+        save_top_k=1,
+    )
+
     lr_monitor = LearningRateMonitor(logging_interval="step")
 
     trainer_kwargs = {
@@ -570,6 +608,7 @@ def main():
         "reload_dataloaders_every_n_epochs": 1,
         "callbacks": [
             checkpoint_callback,
+            best_checkpoint_callback,
             lr_monitor,
             ValidationTableCallback(args.exp_name),
             CurriculumLoggerCallback(args),

@@ -4,5 +4,6 @@ __pycache__
 .vscode
 .DS_Store
 experiments
+experiments_old
 logs
 wandb

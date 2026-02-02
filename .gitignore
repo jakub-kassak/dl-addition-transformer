@@ -2,6 +2,8 @@ __pycache__
 logs
 logs_2d
 experiments
+experiments_old
 .DS_Store
 out
 .vscode
+wandb

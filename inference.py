@@ -1,8 +1,11 @@
+from PIL.ImageChops import offset
 import torch
 import torch.nn.functional as F
 import argparse
 import random
+import math
 from model import GPTLightningModule
+from data import construct_addition_batch
 
 
 def load_model(ckpt_path, device):
@@ -14,113 +17,207 @@ def load_model(ckpt_path, device):
     return model
 
 
-def inference(model, n1_str, n2_str, offset_range=10):
+def encode(arr: list):
+    return " ".join(f"{i:<2}" for i in arr)
+
+
+def decode_tokens(tokens: list, itos: dict):
+    return list(itos[i] for i in tokens)
+
+
+def inference(model, operands, offset=0):
     device = model.device
 
     # Prepare vocab
-    chars = [str(i) for i in range(20)] + ["+", "="]
+    chars = [str(i) for i in range(20)] + ["+", "=", ">", "#"]
     stoi = {ch: i for i, ch in enumerate(chars)}
     itos = {i: ch for i, ch in enumerate(chars)}
 
-    # Training assumes max(len(n1), len(n2)) roughly.
-    L = max(len(n1_str), len(n2_str))
+    plus_token = stoi["+"]
+    eq_token = stoi["="]
+    greater_token = stoi[">"]
+    hash_token = stoi["#"]
 
-    # Construct Tokens
-    # Format: n1... + n2... =
-    n1_str = f"{n1_str:0>{L}}"
-    n2_str = f"{n2_str:0>{L}}"
-    prompt_str = f"{n1_str}+{n2_str}="
-    tokens = [stoi[c] for c in prompt_str]
-    x = torch.tensor(tokens).unsqueeze(0).to(device)  # (1, T)
+    N = len(operands)
+    max_digits = max(len(op) for op in operands)
+    carry_allowance = math.ceil(math.log10(N))
+    max_len = max_digits + carry_allowance
+    print(f"Max digits: {max_digits}")
+    print(f"Carry allowance: {carry_allowance}")
+    print(f"Max length: {max_len}")
 
-    # Construct Pos1 (Roles)
-    # n1 digits -> 1
-    # + -> 1
-    # n2 digits -> 2
-    # = -> 2
-    p1_n1 = [1] * len(n1_str)
-    p1_plus = [1]
-    p1_n2 = [2] * len(n2_str)
-    p1_eq = [2]
-    p1_seq = p1_n1 + p1_plus + p1_n2 + p1_eq
-    pos1 = torch.tensor(p1_seq).unsqueeze(0).to(device)
+    # 1. Use construct_addition_batch to get ground truth
+    # We need to construct operands_digits as list of tensors (1, max_len)
+    operands_digits = []
+    for op in operands:
+        op_padded = op.zfill(max_len)
+        d = [int(c) for c in op_padded]
+        t = torch.tensor(d, dtype=torch.long).unsqueeze(0)  # (1, max_len)
+        operands_digits.append(t)
 
-    # Construct Pos2 (Significance/Column) with Random Offset
-    # n1: 1..len(n1)
-    # +: 1
-    # n2: 1..len(n2)
-    # =: 1
-    offset = random.randint(0, offset_range)
+    gt_full_seq, gt_pos1, gt_pos2, gt_pos3 = construct_addition_batch(
+        operands_digits,
+        stoi,
+        random_offsets=False,
+        offset_range=0,
+        explicit_carry=getattr(model.hparams, "explicit_carry", True),
+    )
 
-    p2_n1 = [i + 1 + offset for i in range(len(n1_str))][
-        ::-1
-    ]  # 1 to L -> Reversed to L to 1
-    p2_plus = [0 + offset]
-    p2_n2 = [i + 1 + offset for i in range(len(n2_str))][
-        ::-1
-    ]  # 1 to L -> Reversed to L to 1
-    p2_eq = [0 + offset]
-    p2_seq = p2_n1 + p2_plus + p2_n2 + p2_eq
-    pos2 = torch.tensor(p2_seq).unsqueeze(0).to(device)
+    if offset > 0:
+        gt_pos1 = gt_pos1 + offset
+        gt_pos2 = gt_pos2 + offset
 
-    # Generation Loop
-    # We generate L+1 digits (including carry)
-    # pos2 for result goes: L + offset, L-1 + offset, ..., 0 + offset
+    # Extract Prompt parts
+    # The prompt is the sequence up to the equals sign.
+    # But wait, construct_addition_batch returns the FULL sequence (Input + Scratchpad).
+    # We need to find where the input ends.
+    # The input ends at the equals sign token.
+    # Let's find the index of the last equals sign?
+    # Actually, construct_addition_batch constructs: N1 + N2 ... + Nk = (S0 ... #)
+    # So we can just find the index of '='.
 
-    result_digits = []
+    # We can just iterate to find '='
+    # full_seq is (1, L)
+    full_seq_list = gt_full_seq[0].tolist()
+    try:
+        eq_idx = full_seq_list.index(eq_token)
+    except ValueError:
+        print("Error: Could not find '=' in constructed sequence")
+        return
 
-    print(f"\nTask: {n1_str} + {n2_str}")
-    print(f"Length: {L}")
-    print(f"Input Tokens: {prompt_str}")
-    print(f"Position 1:   {pos1}")
-    print(f"Position 2:   {pos2}")
+    # Prompt is everything up to and including '='
+    prompt_tokens = gt_full_seq[:, : eq_idx + 1]
+    prompt_pos1 = gt_pos1[:, : eq_idx + 1]
+    prompt_pos2 = gt_pos2[:, : eq_idx + 1]
+    prompt_pos3 = gt_pos3[:, : eq_idx + 1]
 
-    # Next Pos2 values for generation
-    # From L down to 0
-    # Next Pos2 values for generation
-    # From 1 up to L+1 (LSB .. MSB)
-    next_pos2_vals = [i + offset for i in range(1, L + 2)]
+    # Correct scratchpad is everything AFTER '='
+    correct_scratchpad_tokens = gt_full_seq[:, eq_idx + 1 :]
 
-    for step, next_p2 in enumerate(next_pos2_vals):
-        # Get logits
-        with torch.no_grad():
-            logits, _ = model(x, pos1, pos2)
+    x = prompt_tokens.to(device)
+    pos1 = prompt_pos1.to(device)
+    pos2 = prompt_pos2.to(device)
+    pos3 = prompt_pos3.to(device)
 
-        # Predict next token from last position
-        last_logits = logits[0, -1, :]
-        probs = F.softmax(last_logits, dim=0)
-        _, next_token_id = torch.max(probs, dim=0)
+    print("=== Prompt ===")
+    print("Tokens: ", encode(decode_tokens(x[0].tolist(), itos)))
+    print("P1:     ", encode(pos1[0].tolist()))
+    print("P2:     ", encode(pos2[0].tolist()))
+    print("P3:     ", encode(pos3[0].tolist()))
 
-        # Decode
-        next_token = itos[next_token_id.item()]
+    # 2. Generation Loop using model.generate
+    # We generate until # or max_gen
 
-        # Store
-        result_digits.append(next_token)
+    special_tokens = {
+        ">": greater_token,
+        "+": plus_token,
+        "=": eq_token,
+        "#": hash_token,
+    }
 
-        # Update inputs for next step
-        # x -> append next_token_id
-        x = torch.cat([x, next_token_id.view(1, 1)], dim=1)
+    print(f"\nTask: {' + '.join(operands)}")
+    print(f"Padded Max Length: {max_len}")
 
-        # pos1 -> append 3 (Sum role)
-        pos1 = torch.cat([pos1, torch.tensor([[3]], device=device)], dim=1)
+    # Run generation
+    # model.generate returns (idx, pos1, pos2, pos3)
+    # x input shape is (1, T)
+    prompt_len = x.shape[1]
 
-        # pos2 -> append next_p2 (which corresponds to the digit we just generated)
-        # Wait, the p2 we append is for the token we just added.
-        # That token is `sum[current]`.
-        # Its p2 is `next_p2`.
-        pos2 = torch.cat([pos2, torch.tensor([[next_p2]], device=device)], dim=1)
+    correct_scratchpad = correct_scratchpad_tokens[0].tolist()
+    print(f"Correct Scratchpad:   {encode(decode_tokens(correct_scratchpad, itos))}")
 
-    print(f"Result (Reversed): {''.join(result_digits)}")
+    # Safety limit for generation
+    max_gen = (max_len + 1) * (N + 1) + 10
 
-    # Reverse back to normal number
-    # result_digits contains raw tokens as strings (from itos)
-    # Convert them to int % 10 then back to string for joining
-    final_res_str = "".join([str(int(d) % 10) for d in result_digits])
-    final_res = int(final_res_str[::-1])
-    correct_res = int(n1_str) + int(n2_str)
-    print(f"Final Answer:   {final_res}")
-    print(f"Correct Answer: {correct_res}")
-    if final_res == correct_res:
+    x, pos1, pos2, pos3 = model.generate(
+        x,
+        pos1,
+        pos2,
+        pos3,
+        max_new_tokens=max_gen,
+        special_tokens=special_tokens,
+        offset=offset,
+    )
+
+    # Extract generated portion
+    # x is (1, T_total)
+    generated_ids = x[0, prompt_len:].tolist()
+    generated_tokens = decode_tokens(generated_ids, itos)
+    generated_tokens_str = encode(generated_tokens)
+
+    print(f"Generated Scratchpad: {generated_tokens_str}")
+
+    # Combine everything for display
+    all_tokens = x[0].tolist()
+
+    p1_all = pos1[0].tolist()
+    p2_all = pos2[0].tolist()
+    p3_all = pos3[0].tolist()
+
+    all_tokens_correct = decode_tokens(
+        all_tokens[:prompt_len] + correct_scratchpad, itos
+    )
+    all_tokens_correct_str = encode(all_tokens_correct)
+    all_tokens_str = encode(decode_tokens(all_tokens, itos))
+    p1_all_str = encode(p1_all)
+    p2_all_str = encode(p2_all)
+    p3_all_str = encode(p3_all)
+    print(f"Tokens:  {all_tokens_str}")
+    print(f"Correct: {all_tokens_correct_str}")
+    print(f"P1:      {p1_all_str}")
+    print(f"P2:      {p2_all_str}")
+    print(f"P3:      {p3_all_str}")
+
+    # return
+    # for i in range(len(all_tokens)):
+    #     t_id = all_tokens[i]
+    #     char = itos[t_id]
+    #     p1 = p1_all[i]
+    #     p2 = p2_all[i]
+    #     p3 = p3_all[i]
+
+    #     seg = "Input" if p3 == 1 else "Scratch" if p3 == 2 else "Result"
+    #     print(f"{char:<8} | {p1:<4} | {p2:<4} | {p3:<4} | {seg}")
+
+    # 4. Decode Result
+    # Result is the LAST partial sum Sn (before #)
+    sum_segments = []
+    current_seg = []
+    separators = ["+", "=", ">", "#"]
+
+    for t in generated_tokens:
+        if t in separators:
+            if current_seg:
+                sum_segments.append(current_seg)
+            current_seg = []
+        else:
+            # Digit token (0-19)
+            try:
+                val = int(t) % 10
+                current_seg.append(val)
+            except ValueError:
+                # Handle cases where t might be something else unexpectedly
+                continue
+
+    if current_seg:
+        sum_segments.append(current_seg)
+
+    if not sum_segments:
+        print("❌ No sum segments found in scratchpad.")
+        return
+
+    final_digits_lsb = sum_segments[-1]
+    # Convert LSB to number
+    final_val = 0
+    for i, d in enumerate(final_digits_lsb):
+        final_val += d * (10**i)
+
+    correct_val = sum(int(op) for op in operands)
+
+    print(f"Final Decoded Sum: {final_val}")
+    print(f"Correct Sum:       {correct_val}")
+
+    if final_val == correct_val:
         print("✅ Correct!")
     else:
         print("❌ Incorrect.")
@@ -129,8 +226,15 @@ def inference(model, n1_str, n2_str, offset_range=10):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--ckpt_path", type=str, required=True)
-    parser.add_argument("--n1", type=str, default="123")
-    parser.add_argument("--n2", type=str, default="456")
+    parser.add_argument(
+        "--operands",
+        type=str,
+        default="123,456",
+        help="Comma-separated list of operands",
+    )
+    parser.add_argument(
+        "--offset", type=int, default=0, help="Positional offset for testing"
+    )
     args = parser.parse_args()
 
     # Device handling
@@ -138,7 +242,9 @@ def main():
     print(f"Using device: {device}")
 
     model = load_model(args.ckpt_path, device)
-    inference(model, args.n1, args.n2)
+
+    operands = args.operands.split(",")
+    inference(model, operands, offset=args.offset)
 
 
 if __name__ == "__main__":

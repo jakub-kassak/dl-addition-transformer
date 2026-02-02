@@ -4,6 +4,8 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 import numpy as np
 import os
+import math
+from data import construct_addition_batch
 
 
 class AttentionExplorer:
@@ -16,156 +18,61 @@ class AttentionExplorer:
 
         # Token mapping based on data.py
         # Token mapping based on data.py (22 tokens: 0-19, +, =)
-        self.chars = [str(i) for i in range(20)] + ["+", "="]
+        # Token mapping based on data.py (22 tokens: 0-19, +, =, >, #)
+        self.chars = [str(i) for i in range(20)] + ["+", "=", ">", "#"]
         self.stoi = {ch: i for i, ch in enumerate(self.chars)}
         self.itos = {i: ch for i, ch in enumerate(self.chars)}
         self.pad_token = -1
         self.plus_token = self.stoi["+"]
         self.eq_token = self.stoi["="]
+        self.greater_token = self.stoi[">"]
+        self.hash_token = self.stoi["#"]
 
     def encode_equation(self, equation_string):
         """
-        Encodes an equation string into tokens and positional IDs.
-        Matches the logic in data.py
+        Encodes an equation string into tokens and positional IDs (P1, P2, P3).
+        Uses data.construct_addition_batch logic.
         """
-        if "=" not in equation_string:
-            raise ValueError("Equation must contain '='")
+        # Parse operands from equation string
+        if "=" in equation_string:
+            lhs, _ = equation_string.split("=")  # Ignore RHS, we calculate it
+        else:
+            lhs = equation_string
 
-        prefix, result_str = equation_string.split("=")
-        if "+" not in prefix:
-            raise ValueError("Prefix must contain '+'")
+        operands = lhs.split("+")
+        N_Ops = len(operands)
 
-        n1_str, n2_str = prefix.split("+")
-        L = len(n1_str)
-        if len(n2_str) != L:
-            # We handle same-length additions primarily as per data.py
-            # If they differ, we'd need to know how the user pads them.
-            # Assuming they are same length for now.
-            pass
+        # Determine max_digits and length
+        max_digits = max(len(op) for op in operands)
+        carry_allowance = math.ceil(math.log10(N_Ops))
+        max_len = max_digits + carry_allowance
 
-        n1_tokens = [self.stoi[c] for c in n1_str]
-        n2_tokens = [self.stoi[c] for c in n2_str]
+        # Prepare operands_digits list of tensors
+        operands_digits = []
+        for op in operands:
+            # Pad to max_len (zeros at front/MSB)
+            op_padded = op.zfill(max_len)
+            d = [int(c) for c in op_padded]
+            t = torch.tensor(d, dtype=torch.long).unsqueeze(0)  # (1, max_len)
+            operands_digits.append(t)
 
-        # Calculate Carries for result tokens (matches data.py logic)
-        res_tokens = []
-        carry = 0
-        # Result digits are LSB first in the sequence as per data.py
-        # We need to calculate carries from LSB to MSB
-        n1_digits = [int(c) for c in n1_str]
-        n2_digits = [int(c) for c in n2_str]
-
-        for d1, d2 in zip(reversed(n1_digits), reversed(n2_digits)):
-            total = d1 + d2 + carry
-            res_tokens.append(self.stoi[str(total)])
-            carry = total // 10
-
-        # Append final carry
-        res_tokens.append(self.stoi[str(carry)])
-
-        # The equation provided by the user in --equation might be incomplete or have the wrong result.
-        # We use the CALCULATED result tokens for the forward pass to match training data distribution.
-
-        # tokens = [n1] + [+] + [n2] + [=] + [s] + [0]
-        tokens = (
-            n1_tokens
-            + [self.plus_token]
-            + n2_tokens
-            + [self.eq_token]
-            + res_tokens
-            + [0]
+        # Call construct_addition_batch
+        full_seq, pos1, pos2, pos3 = construct_addition_batch(
+            operands_digits,
+            self.stoi,
+            random_offsets=False,
+            explicit_carry=getattr(self.model.hparams, "explicit_carry", True),
         )
-        idx = torch.tensor(tokens).unsqueeze(0)
 
-        # Positional IDs (pos1)
-        # n1+ is segment 1, n2= is segment 2, result is segment 3
-        pos1 = (
-            ([1] * (len(n1_tokens) + 1))
-            + ([2] * (len(n2_tokens) + 1))
-            + ([3] * (len(res_tokens) + 1))
-        )
-        pos1_ids = torch.tensor(pos1).unsqueeze(0)
+        # Prepare for return
+        # idx, pos1_ids, pos2_ids, pos3_ids, tokens (list)
+        return full_seq, pos1, pos2, pos3, full_seq[0].tolist()
 
-        # Positional IDs (pos2)
-        # matches data.py: [L...1, 0] [L...1, 0] [1...L+1]
-        idx_1_L_n1 = list(range(L, 0, -1)) + [0]  # n1 digits + '+'
-        idx_1_L_n2 = list(range(L, 0, -1)) + [0]  # n2 digits + '='
-        idx_L_0 = list(range(1, len(res_tokens) + 2))
-
-        pos2 = idx_1_L_n1 + idx_1_L_n2 + idx_L_0
-        pos2_ids = torch.tensor(pos2).unsqueeze(0)
-
-        return idx, pos1_ids, pos2_ids, tokens
-
-    def visualize_addition(self, equation_string, save_path=None, all_tokens=False):
-        """
-        Runs model, extracts attention, and plots the staircase pattern.
-        """
-        idx, pos1_ids, pos2_ids, tokens = self.encode_equation(equation_string)
-
-        # Ensure model is on CPU or same device
-        device = next(self.model.parameters()).device
-        idx = idx.to(device)
-        pos1_ids = pos1_ids.to(device)
-        pos2_ids = pos2_ids.to(device)
-
-        with torch.no_grad():
-            logits, _, all_attn = self.model(
-                idx, pos1_ids, pos2_ids, return_weights=True
-            )
-
-        probs = torch.softmax(logits[0], dim=-1).cpu()
-
-        def decode_full(t_id):
-            char = self.itos[t_id]
-            return char
-
-        input_tk_names = [decode_full(t) for t in tokens]
-        output_tk_names = input_tk_names[1:] + [""]
-
-        table = [
-            ["position"] + [str(i) for i in range(len(tokens))],
-            ["input_tk"] + input_tk_names,
-            ["output_tk"] + output_tk_names,
-        ]
-        for i in range(len(self.itos)):
-            char = self.itos[i]
-            label = char if char in ["+", "="] else f"{char}({int(char) % 10})"
-            table.append(
-                [f"pr_{label}"] + [f"{probs[j, i]:.2f}" for j in range(len(tokens))]
-            )
-
-        # Determine column widths for nice printing
-        col_widths = [max(len(str(item)) for item in col) for col in zip(*table)]
-
-        # Print with nice separators
-        header_sep = "-+-".join("-" * w for w in col_widths)
-        print("\nSequence Prediction Analysis (Probabilities per position):")
-        for r_idx, row in enumerate(table):
-            print(
-                " | ".join(
-                    f"{str(item):<{col_widths[i]}}" for i, item in enumerate(row)
-                )
-            )
-            if r_idx in [0, 2]:  # After position, after output_tk
-                print(header_sep)
-
-        # Result indices (where we want to see what tokens we attended to)
-        res_indices = [i for i, p in enumerate(pos1_ids[0]) if p == 3]
-        input_token_labels = [decode_full(t) for t in tokens]
-
-        # Determine model predictions and probabilities for result tokens
-        # The prediction for result token at index i is generated by the token at index i-1
-        pred_indices = [i - 1 for i in res_indices]
-        res_logits = logits[0, pred_indices, :]
-        res_probs = F.softmax(res_logits, dim=-1)
-
-        preds = torch.argmax(res_logits, dim=-1)
-        ground_truth = idx[0, res_indices]
-
-        # Mapping from prediction index to its label
-        pred_to_label = {}
+    def prediction_correctness(
+        self, pred_indices, ground_truth, preds, res_probs, decode, pred_to_label
+    ):
+        print("\nPrediction Analysis for calculated tokens:")
         all_correct = True
-        print(f"\nPrediction Analysis for calculated tokens:")
         for i, pred_idx in enumerate(pred_indices):
             gt_idx = ground_truth[i].item()
             gt_char = self.itos[gt_idx]
@@ -173,8 +80,8 @@ class AttentionExplorer:
             pred_char = self.itos[pred_idx_val]
             gt_prob = res_probs[i, gt_idx].item()
 
-            gt_display = decode_full(gt_idx)
-            pred_display = decode_full(pred_idx_val)
+            gt_display = decode(gt_idx)
+            pred_display = decode(pred_idx_val)
 
             if gt_idx == pred_idx_val:
                 label = f"{gt_display} ({gt_prob:.1%})"
@@ -192,23 +99,130 @@ class AttentionExplorer:
         status_text = "PASSED" if all_correct else "FAILED"
         print(f"Overall Result: {status_text}\n")
 
+    def pred_table(self, tokens, decode, probs):
+        input_tk_names = [decode(t) for t in tokens]
+        output_tk_names = input_tk_names[1:] + [""]
+
+        table = [
+            ["position"] + [str(i) for i in range(len(tokens))],
+            ["input_tk"] + input_tk_names,
+            ["output_tk"] + output_tk_names,
+        ]
+        for i in range(len(self.itos)):
+            label = self.itos[i]
+            table.append([label] + [f"{probs[j, i]:.2f}" for j in range(len(tokens))])
+
+        # Determine column widths for nice printing
+        col_widths = [max(len(str(item)) for item in col) for col in zip(*table)]
+
+        # Print with nice separators
+        header_sep = "-+-".join("-" * w for w in col_widths)
+        print("\nSequence Prediction Analysis (Probabilities per position):")
+        for r_idx, row in enumerate(table):
+            print(
+                " | ".join(
+                    f"{str(item):<{col_widths[i]}}" for i, item in enumerate(row)
+                )
+            )
+            if r_idx in [0, 2]:  # After position, after output_tk
+                print(header_sep)
+
+    def visualize_addition(
+        self,
+        equation_string,
+        save_path=None,
+        all_tokens=False,
+        show_transitions=False,
+        print_pred_table=False,
+        model_name="",
+        start=None,
+        end=None,
+    ):
+        """
+        Runs model, extracts attention, and plots the staircase pattern.
+        """
+        idx, pos1_ids, pos2_ids, pos3_ids, tokens = self.encode_equation(
+            equation_string
+        )
+
+        # Ensure model is on CPU or same device
+        device = next(self.model.parameters()).device
+        idx = idx.to(device)
+        pos1_ids = pos1_ids.to(device)
+        pos2_ids = pos2_ids.to(device)
+        pos3_ids = pos3_ids.to(device)
+
+        with torch.no_grad():
+            logits, _, all_attn = self.model(
+                idx, pos1_ids, pos2_ids, pos3_ids, return_weights=True
+            )
+
+        probs = torch.softmax(logits[0], dim=-1).cpu()
+
+        def decode(t_id):
+            return self.itos[t_id]
+
+        if print_pred_table:
+            self.pred_table(tokens, decode, probs)
+
+        # Result indices (where we want to see what tokens we attended to)
+        res_indices = [i for i, p in enumerate(pos3_ids[0]) if p == 2]
+
+        # Slice result indices if start/end are provided
+        if start is not None or end is not None:
+            res_indices = res_indices[start:end]
+
+        input_token_labels = [decode(t) for t in tokens]
+
+        # Determine model predictions and probabilities for result tokens
+        # The prediction for result token at index i is generated by the token at index i-1
+        pred_indices = [i - 1 for i in res_indices]
+        res_logits = logits[0, pred_indices, :]
+        res_probs = F.softmax(res_logits, dim=-1)
+        preds = torch.argmax(res_logits, dim=-1)
+        ground_truth = idx[0, res_indices]
+
+        # Mapping from prediction index to its label
+        pred_to_label = {}
+        self.prediction_correctness(
+            pred_indices, ground_truth, preds, res_probs, decode, pred_to_label
+        )
+
         # Determine which rows to show on Y-axis
         if all_tokens:
             # Show all tokens up to the last prediction made
-            y_indices = list(range(len(tokens)))
+            y_indices = list(range(len(tokens) - 1))
             y_labels = []
             for i in y_indices:
+                # target_display is what we predict/expect at position i+1
                 if i in pred_to_label:
-                    y_labels.append(pred_to_label[i])
+                    # Use the descriptive label (e.g. "5 (99.7%)")
+                    target_display = pred_to_label[i]
                 else:
-                    # For input tokens, we show itos[tokens[i]] -> itos[tokens[i+1]]
-                    y_labels.append(
-                        f"{decode_full(tokens[i])} \u2192 {decode_full(tokens[i + 1])}"
-                    )
+                    # Use the actual token at i+1
+                    target_display = decode(tokens[i + 1])
+
+                if show_transitions:
+                    y_labels.append(f"{decode(tokens[i])} \u2192 {target_display}")
+                else:
+                    y_labels.append(target_display)
         else:
             # Just the result producing steps
             y_indices = pred_indices
-            y_labels = [pred_to_label[i] for i in y_indices]
+            if show_transitions:
+                y_labels = []
+                for i in y_indices:
+                    # For result indices i, tokens[i] is the token that makes the prediction
+                    # However pred_indices are res_indices - 1.
+                    # So for res_idx, the prediction is made by token at res_idx-1.
+                    # If i is in pred_indices, then i+1 is the res_idx.
+                    y_labels.append(f"{decode(tokens[i])} \u2192 {pred_to_label[i]}")
+            else:
+                y_labels = [pred_to_label[i] for i in y_indices]
+
+        # Reverse Y-axis (Time flows upwards: Start at bottom, End at top)
+        y_indices = y_indices[::-1]
+        y_labels = y_labels[::-1]
 
         # Reverse Y-axis (last token at top, first at bottom)
         y_indices = y_indices[::-1]
@@ -224,17 +238,46 @@ class AttentionExplorer:
             axes = np.array([[ax] for ax in axes])
 
         # Identifying indices for staircase
-        n1_indices = [
-            i
-            for i, p in enumerate(pos1_ids[0])
-            if p == 1 and tokens[i] != self.plus_token
-        ]
-        n2_indices = [
-            i
-            for i, p in enumerate(pos1_ids[0])
-            if p == 2 and tokens[i] != self.eq_token
-        ]
-        L = len(n1_indices)
+        l = len(tokens)
+        n1_indices = []
+        n2_indices = []
+        for i in range(l):
+            for j in range(l):
+                if (  # input operand Xi
+                    pos1_ids[0][i] == pos1_ids[0][j] - 1
+                    and pos2_ids[0][i] == pos2_ids[0][j] + 1
+                    and pos3_ids[0][i] == 1
+                    and pos3_ids[0][j] == 2
+                ):
+                    n1_indices.append((i, j))
+                    n2_indices.append((i + 1, j))
+                if (  # intermediate sum S{i-1}
+                    pos1_ids[0][i] == pos1_ids[0][j] - 1
+                    and pos2_ids[0][i] == pos2_ids[0][j] + 1
+                    and pos3_ids[0][i] == 2
+                    and pos3_ids[0][j] == 2
+                ):
+                    n1_indices.append((i, j))
+                    n2_indices.append((i - 1, j))
+
+        print("\nAverage Attention Probability for n2_indices (Staircase adjacent):")
+        for l_idx in range(n_layers):
+            attn = all_attn[l_idx][0]  # (heads, T, T)
+            for h_idx in range(n_heads):
+                vals = []
+                for src_idx, dest_idx in n2_indices:
+                    if 0 <= src_idx < attn.shape[2] and 0 <= dest_idx < attn.shape[1]:
+                        vals.append(attn[h_idx, dest_idx, src_idx].item())
+
+                if vals:
+                    avg = sum(vals) / len(vals)
+                    vals.sort()
+                    median = vals[len(vals) // 2]
+                    print(
+                        f"  Layer {l_idx}, Head {h_idx}: avg={avg:.4f}, median={median:.4f}"
+                    )
+                else:
+                    print(f"  Layer {l_idx}, Head {h_idx}: N/A (no valid indices)")
 
         for l in range(n_layers):
             attn = all_attn[l][0]  # (heads, T, T)
@@ -253,35 +296,48 @@ class AttentionExplorer:
                     annot=False,
                     cbar=True,
                     vmin=0,
-                    vmax=1,
+                    # vmax=1,
                 )
 
-                # Highlight "Staircase" Pattern (only for result positions)
-                for i_y, y_idx in enumerate(y_indices):
-                    if y_idx in pred_indices:
-                        j = pred_indices.index(y_idx)  # Which result digit is this?
-
-                        target_cols = []
-                        if L - 1 - j >= 0:
-                            target_cols.append(n1_indices[L - 1 - j])
-                            target_cols.append(n2_indices[L - 1 - j])
-                        if j > 0:
-                            if L - j >= 0:
-                                target_cols.append(n1_indices[L - j])
-                                target_cols.append(n2_indices[L - j])
-
-                        for col in target_cols:
-                            ax.add_patch(
-                                plt.Rectangle(
-                                    (col, i_y), 1, 1, fill=False, edgecolor="red", lw=2
-                                )
+                # Highlight "Staircase" Pattern
+                for src_idx, dest_idx in n1_indices:
+                    # src_idx is Input (column), dest_idx is Scratchpad (row)
+                    if dest_idx in y_indices:
+                        plot_y = y_indices.index(dest_idx)
+                        ax.add_patch(
+                            plt.Rectangle(
+                                (src_idx, plot_y),
+                                1,
+                                1,
+                                fill=False,
+                                edgecolor="red",
+                                lw=2,
                             )
+                        )
+
+                # Highlight "Staircase" Pattern
+                for src_idx, dest_idx in n2_indices:
+                    # src_idx is Input (column), dest_idx is Scratchpad (row)
+                    if dest_idx in y_indices:
+                        plot_y = y_indices.index(dest_idx)
+                        ax.add_patch(
+                            plt.Rectangle(
+                                (src_idx, plot_y),
+                                1,
+                                1,
+                                fill=False,
+                                edgecolor="green",
+                                lw=2,
+                            )
+                        )
 
                 ax.set_title(f"Layer {l} | Head {h}")
                 ax.set_xlabel("Input Sequence")
                 ax.set_ylabel("Generated Tokens")
 
-        plt.suptitle(f"Attention Analysis: {equation_string}", fontsize=16)
+        plt.suptitle(
+            f"Attention Analysis: {equation_string}\nModel: {model_name}", fontsize=16
+        )
         plt.tight_layout(rect=[0, 0.03, 1, 0.95])
 
         if save_path:
@@ -314,7 +370,18 @@ if __name__ == "__main__":
     parser.add_argument(
         "--all", action="store_true", help="Show all tokens on Y-axis (input + result)"
     )
+    parser.add_argument(
+        "--show_transitions",
+        action="store_true",
+        help="Show transitions (x -> y) on Y-axis",
+    )
     parser.add_argument("--save", type=str, help="Path to save the plot")
+    parser.add_argument(
+        "--start", type=int, default=None, help="Start index of result region to show"
+    )
+    parser.add_argument(
+        "--end", type=int, default=None, help="End index of result region to show"
+    )
 
     args = parser.parse_args()
 
@@ -324,4 +391,13 @@ if __name__ == "__main__":
 
     explorer = AttentionExplorer(model)
     print(f"Generating visualization for: {args.equation}")
-    explorer.visualize_addition(args.equation, save_path=args.save, all_tokens=args.all)
+    model_name = str(args.checkpoint).split("/")[-3].split(".")[0]
+    explorer.visualize_addition(
+        args.equation,
+        save_path=args.save,
+        all_tokens=args.all,
+        show_transitions=args.show_transitions,
+        model_name=model_name,
+        start=args.start,
+        end=args.end,
+    )

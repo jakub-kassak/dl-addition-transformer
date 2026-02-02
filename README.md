@@ -1,86 +1,178 @@
-# Walkthrough - 2D Positional Addition Transformer
+# 2D Positional Addition Transformer
 
 This project implements a Transformer model for multi-digit addition with a focus on high performance and length generalization using 2D positional encodings.
 
-## Key Components
+## Core Tools
 
-- **data.py**: Optimized vectorized data generation with multiple validation sets and Epoch-based Curriculum Learning.
-- **model.py**: Transformer with dual positional embeddings, structural accuracy metrics, and Masked Loss training.
-- **train.py**: Main entry point with Rich terminal monitoring.
+### 1. [train.py](./train.py)
+**Main Idea:** The main entry point for training the addition transformer. It supports curriculum learning, rich monitoring, and automated validation grids.
 
-## Key Features
+**Main Features:**
+- **Curriculum Learning:** Automatically increases problem difficulty (number of digits) as training progresses.
+- **Validation Grid:** Evaluates the model on a wide range of digit lengths and operand counts to track generalization.
+- **Rich Monitoring:** Uses `rich` for beautiful terminal tables and `wandb` for experiment tracking.
+- **Masked Loss:** Optimizes training by only calculating gradients for the result generation.
 
-### 1. Training Diagnostics
-To monitor stability and convergence, we now automatically log:
-- **Gradient Norm**: Determine if gradients are exploding or vanishing.
-- **Max Logits**: Track `logits.max()` to detect value scaling issues before they cause overflow.
-- **Learning Rate**: `lr-AdamW` via `LearningRateMonitor`.
-
-### 2. Targeted Training (Masked Loss)
-We have optimized the training to focus only on the result generation. The model receives gradients solely for predicting:
-- The first digit of the sum (triggered by `=`)
-- All subsequent sum digits. 
-
-It is not penalized for predicting the input equation itself, making learning more efficient.
-
-### 3. Validation Grid & Live Table
-Validation sets are now automatically generated to cover the full spectrum of lengths, plus critical curriculum points. Example if `val_step=4`: L1, L5, L9, L13... PLUS your current curriculum level.
-
-After every validation epoch, a rich formatted table appears in your terminal:
-
-| Dataset | Token Acc | Seq Accuracy | Loss |
-| :--- | :--- | :--- | :--- |
-| val_L1 | 1.0000 | 1.0000 | 0.01 |
-| val_L5 | 0.9998 | 0.9950 | 0.05 |
-| val_L7 | 0.9500 | 0.8000 | 0.40 |
-| val_L8 | 0.8500 | 0.1200 | 1.20 |
-
-### 4. Curriculum Learning
-- **Start**: Epoch 0 begins with 1-3 digit sums.
-- **Progression**: Every epoch adds +1 to the max digit length.
-- **Config**: `--curriculum_start` (default 3), `--steps_per_epoch` (default 1000).
-
-### 5. Configurable FeedForward Layer
-The Transformer FeedForward block is now parameterizable via CLI:
-- `--n_ffwd_width`: Expansion factor for the middle dimension (default 4).
-- `--n_ffwd_depth`: Number of linear layers in the block (default 1).
-
-### 6. Stability & Robustness
-- **DataLoader Fix**: Added `persistent_workers` logic to handle systems where `num_workers=0` without crashing.
-- **Manual Grad Logging**: Manual logging of gradient norms and max logits for better stability monitoring.
-- **Improved Checkpointing**: Keeps the 3 best models based on `val_avg_seq_acc` (average across all validation sets), ensuring overall performance is prioritized.
-
-### 7. Positional Encodings Example
-We use two dimensional positional encodings to encode the position of each token in the input sequence.
-Example:
-```
-input: 123+ 456= 9750
-pos1:  1111 2222 3333
-pos2:  3210 3210 1234
-```
-
-## Running Experiments
-
-### Train 10M Param Model
+**Example:**
 ```bash
 python train.py \
-  --exp_name 10M_run_01 \
-  --n_layer 6 \
-  --n_embd 384 \
-  --n_head 6 \
-  --learning_rate 6e-4 \
-  --batch_size 256 \
-  --max_iters 50000 \
-  --steps_per_epoch 2000 \
-  --max_train_digits 15 \
-  --curriculum_start 3 \
-  --val_step 4 \
-  --max_val_digits 30
+  --exp_name "my_experiment" \
+  --n_layer 6 --n_embd 384 --n_head 6 \
+  --max_train_digits 15 --curriculum_start 3 \
+  --val_step 4 --max_val_digits 30
 ```
 
-### Inspect Data
-To see exactly what the model sees (tokens + positional encodings) and verify the masking logic structure:
+### 2. [inference.py](./inference.py)
+**Main Idea:** A script to run manual addition tasks using a trained model checkpoint and inspect the generation process.
 
+**Main Features:**
+- **Step-by-Step Generation:** Shows the prompt, the generated scratchpad, and the final decoded result.
+- **Position Inspection:** Prints the 2D positional embeddings (P1, P2, P3) for each token.
+- **Support for Offsets:** Allows testing the model with positional offsets to verify robustness.
+
+**Example:**
+```bash
+python inference.py --ckpt_path "path/to/checkpoint.ckpt" --operands "123,456" --offset 5
+```
+
+### 3. [inspect_data.py](./inspect_data.py)
+**Main Idea:** A utility to visualize the data format being fed into the model, including tokenization and masking.
+
+**Main Features:**
+- **Token Decoding:** Shows the human-readable tokens alongside their IDs.
+- **Masking Visualization:** Highlights which tokens are used for loss calculation (targets).
+- **Position IDs:** Displays the P1, P2, and P3 values for each sequence.
+
+**Example:**
 ```bash
 python inspect_data.py --min_digits 3 --max_digits 5
 ```
+
+## Interpretability Tools
+
+### 1. [attention_explorer.py](./attention_explorer.py)
+**Main Idea:** Visualizes the self-attention patterns of the model to understand how it processes addition.
+
+**Main Features:**
+- **Staircase Visualization:** Plots the classic "staircase" pattern of attention in addition transformers.
+- **Layer/Head Selection:** Inspect specific layers or heads to see their specialized roles.
+- **Transition Analysis:** Highlights how information flows between digits and carry positions.
+
+**Example:**
+```bash
+python attention_explorer.py --ckpt "path/to/model.ckpt" --equation "123+456" --all_tokens
+```
+
+### 2. [head_ablation.py](./head_ablation.py)
+**Main Idea:** Identifies critical attention heads by systematically zeroing them out and measuring the impact on accuracy.
+
+**Main Features:**
+- **Systematic Sweep:** Evaluates every head in every layer for its importance.
+- **Importance Heatmaps:** Generates a heatmap showing accuracy drop per ablated head.
+- **Rescaling Support:** Optionally rescales remaining heads to maintain activation variance.
+
+**Example:**
+```bash
+python head_ablation.py --ckpt "path/to/model.ckpt" --max_batches 20 --output "head_importance.png"
+```
+
+### 3. [head_lens.py](./head_lens.py)
+**Main Idea:** Decodes the intermediate outputs of individual attention heads directly into the token space using a "lens" (logit lens or tuned lens). However this ideas is not very interesting.
+
+**Main Features:**
+- **Per-Head Decoding:** See what each head "predicts" before they are aggregated.
+- **Tuned Lens Training:** Permits training a small affine transformation to better decode hidden states.
+
+**Example:**
+```bash
+python head_lens.py --ckpt "path/to/model.ckpt" --equation "789+123" --method logit
+```
+
+### 4. [head_correlation.py](./head_correlation.py)
+**Main Idea:** Analyzes the similarity between different attention heads by computing correlations between their attention patterns.
+
+**Main Features:**
+- **Cross-Head Correlation:** Finds redundant or highly specialized head pairs.
+- **Pattern Clustering:** Helps group heads that perform similar "algorithms" (e.g., carry lookahead).
+
+**Example:**
+```bash
+python head_correlation.py --ckpt "path/to/model.ckpt" --output "head_correlation.png"
+```
+
+### 5. [probe_patterns.py](./probe_patterns.py)
+**Main Idea:** Runs specific diagnostic tests (e.g., long carry chains) to find systematic model failures or "shortcut" behaviors.
+
+**Main Features:**
+- **Hard-Coded Tests:** Includes homogeneity scaling and 99...9+1 carry tests.
+- **Copying Bias Detection:** Checks if early layers simply copy input digits instead of computing.
+
+**Example:**
+```bash
+python probe_patterns.py --ckpt "path/to/model.ckpt" --method logit
+```
+
+### 6. [tuned_lens_addition.py](./tuned_lens_addition.py)
+**Main Idea:** Implements the Tuned Lens for better decoding of intermediate layer representations.
+
+**Main Features:**
+- **Layer-wise Accuracy:** Tracks how prediction accuracy evolves across layers.
+- **Calibration:** Provides a way to "look into" the model's computations at each block.
+
+**Example:**
+```bash
+python tuned_lens_addition.py --ckpt "path/to/model.ckpt" --validate --val_samples 100
+```
+
+## Analysis & Monitoring
+
+### 1. [search_failures.py](./search_failures.py)
+**Main Idea:** Systematically searches for examples where the model fails, categorizing them by error type (smallest mistake, late correction, etc.).
+
+**Main Features:**
+- **Failure Categorization:** Identifies "Smallest Incorrect Example" and "Shortest Late Correction".
+- **Layer-wise Analysis:** Uses a lens to see at which layer the mistake occurs or is fixed.
+
+**Example:**
+```bash
+python search_failures.py --ckpt "path/to/model.ckpt" --max_batches 50
+```
+
+### 2. [pca_embeddings.py](./pca_embeddings.py)
+**Main Idea:** Performs PCA on token embeddings to visualize their structure in 1D, 2D, or 3D.
+
+**Main Features:**
+- **Semantic Clustering:** Shows how digits (0-9) cluster together vs. special tokens (+, =, #).
+- **Embeddings Inspection:** Useful for detecting geometric patterns in learned numbers.
+
+**Example:**
+```bash
+python pca_embeddings.py --ckpt "path/to/model.ckpt" --dims 2 --output "pca_visualization.png"
+```
+
+### 3. [plot_heatmap.py](./plot_heatmap.py)
+**Main Idea:** Generates heatmaps from training/validation logs to visualize generalization across digit lengths (L) and operands (N).
+
+**Main Features:**
+- **Generalization Tracking:** Quickly see where the model fails as operands or digits increase.
+- **Training Bounds:** Highlights the training range on the heatmap for easy OOD comparison.
+
+**Example:**
+```bash
+python plot_heatmap.py --csv_path "logs/exp/val_results.csv" --metric val_acc_seq
+```
+
+## Key Technical Features
+
+### Curriculum Learning
+- **Start**: Epoch 0 begins with a base digit length (e.g., 1-3).
+- **Progression**: Every epoch adds +1 to the max digit length.
+- **Config**: `--curriculum_start` (default 3), `--steps_per_epoch` (default 1000).
+
+### 2D Positional Encodings
+We use 2D positional encodings to encode the position of each token in the input sequence.
+
+Example for `123+456=...`:
+- **P1**: Sequence index (1 for first operand, 2 for second, etc.)
+- **P2**: Digit index (3-2-1-0 for alignment)
+- **P3**: Segment identifier (1=Input, 2=Scratchpad, 3=Result)

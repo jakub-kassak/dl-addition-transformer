@@ -1,6 +1,6 @@
 # 2D Positional Addition Transformer
 
-This project implements a Transformer model for multi-digit addition with a focus on high performance and length generalization using 2D positional encodings.
+This project implements a Transformer model for multi-digit multi-operand addition with a focus on high performance and length generalization using multi-dimensional positional encodings. For a better understanding read the [project report](DL_Report___Addition_Transformer.pdf).
 
 ## Layout
 

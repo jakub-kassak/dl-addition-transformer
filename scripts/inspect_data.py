@@ -1,5 +1,5 @@
 import torch
-from data import AdditionDataModule
+from addtr.data import AdditionDataModule
 import argparse
 
 

@@ -8,8 +8,8 @@ from rich.console import Console
 from rich.table import Table
 from collections import defaultdict
 
-from tuned_lens_addition import TunedLens
-from data import AdditionDataModule
+from addtr.lens import TunedLens
+from addtr.data import AdditionDataModule
 
 
 def analyze_layers(

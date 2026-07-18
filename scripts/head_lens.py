@@ -1,23 +1,15 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from model import GPTLightningModule
-from data import AdditionDataModule, construct_addition_batch
+from addtr.model import GPTLightningModule
+from addtr.data import AdditionDataModule, construct_addition_batch
+from addtr.lens import TunedLensTranslator
 import math
 import argparse
 import os
 from tqdm import tqdm
 from rich.console import Console
 from rich.table import Table
-
-
-class TunedLensTranslator(nn.Module):
-    def __init__(self, n_embd):
-        super().__init__()
-        self.affine = nn.Linear(n_embd, n_embd)
-
-    def forward(self, h):
-        return self.affine(h)
 
 
 class HeadResultExtractor:

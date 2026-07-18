@@ -3,7 +3,7 @@ import argparse
 import numpy as np
 import matplotlib.pyplot as plt
 from sklearn.decomposition import PCA
-from model import GPTLightningModule
+from addtr.model import GPTLightningModule
 import os
 
 

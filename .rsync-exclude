@@ -1,9 +1,14 @@
 .venv_cluster
 __pycache__
+*.py[cod]
 .git
 .vscode
 .DS_Store
+.env
+
 experiments
 experiments_old
 logs
 wandb
+*.ckpt
+*.pt

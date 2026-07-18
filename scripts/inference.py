@@ -1,28 +1,11 @@
-from PIL.ImageChops import offset
 import torch
 import torch.nn.functional as F
 import argparse
 import random
 import math
-from model import GPTLightningModule
-from data import construct_addition_batch
-
-
-def load_model(ckpt_path, device):
-    print(f"Loading model from {ckpt_path} to {device}...")
-    model = GPTLightningModule.load_from_checkpoint(ckpt_path)
-    model.to(device)
-    model.eval()
-    model.freeze()
-    return model
-
-
-def encode(arr: list):
-    return " ".join(f"{i:<2}" for i in arr)
-
-
-def decode_tokens(tokens: list, itos: dict):
-    return list(itos[i] for i in tokens)
+from addtr.model import GPTLightningModule
+from addtr.data import construct_addition_batch
+from addtr.io import load_model, encode, decode_tokens
 
 
 def inference(model, operands, offset=0):

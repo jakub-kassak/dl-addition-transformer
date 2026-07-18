@@ -2,9 +2,38 @@
 
 This project implements a Transformer model for multi-digit addition with a focus on high performance and length generalization using 2D positional encodings.
 
+## Layout
+
+```
+src/addtr/        # library (model, data, lens, io)
+scripts/          # CLI entry points (train, inference, analysis)
+configs/          # cluster submission scripts
+tests/            # pytest suite
+```
+
+The package is installable as `addtr`:
+
+```bash
+pip install -e .
+PYTHONPATH=src python scripts/train.py --help  # alternative if not installed
+```
+
+## Setup
+
+```bash
+pip install -r requirements.txt
+pip install -e .
+```
+
+For Weights & Biases logging, export your API key **in the shell environment, not in scripts**:
+
+```bash
+export WANDB_API_KEY=...
+```
+
 ## Core Tools
 
-### 1. [train.py](./train.py)
+### 1. [scripts/train.py](./scripts/train.py)
 **Main Idea:** The main entry point for training the addition transformer. It supports curriculum learning, rich monitoring, and automated validation grids.
 
 **Main Features:**
@@ -15,14 +44,14 @@ This project implements a Transformer model for multi-digit addition with a focu
 
 **Example:**
 ```bash
-python train.py \
+python scripts/train.py \
   --exp_name "my_experiment" \
   --n_layer 6 --n_embd 384 --n_head 6 \
   --max_train_digits 15 --curriculum_start 3 \
   --val_step 4 --max_val_digits 30
 ```
 
-### 2. [inference.py](./inference.py)
+### 2. [scripts/inference.py](./scripts/inference.py)
 **Main Idea:** A script to run manual addition tasks using a trained model checkpoint and inspect the generation process.
 
 **Main Features:**
@@ -32,10 +61,10 @@ python train.py \
 
 **Example:**
 ```bash
-python inference.py --ckpt_path "path/to/checkpoint.ckpt" --operands "123,456" --offset 5
+python scripts/inference.py --ckpt_path "path/to/checkpoint.ckpt" --operands "123,456" --offset 5
 ```
 
-### 3. [inspect_data.py](./inspect_data.py)
+### 3. [scripts/inspect_data.py](./scripts/inspect_data.py)
 **Main Idea:** A utility to visualize the data format being fed into the model, including tokenization and masking.
 
 **Main Features:**
@@ -45,12 +74,12 @@ python inference.py --ckpt_path "path/to/checkpoint.ckpt" --operands "123,456" -
 
 **Example:**
 ```bash
-python inspect_data.py --min_digits 3 --max_digits 5
+python scripts/inspect_data.py --min_digits 3 --max_digits 5
 ```
 
 ## Interpretability Tools
 
-### 1. [attention_explorer.py](./attention_explorer.py)
+### 1. [scripts/attention_explorer.py](./scripts/attention_explorer.py)
 **Main Idea:** Visualizes the self-attention patterns of the model to understand how it processes addition.
 
 **Main Features:**
@@ -60,10 +89,10 @@ python inspect_data.py --min_digits 3 --max_digits 5
 
 **Example:**
 ```bash
-python attention_explorer.py --ckpt "path/to/model.ckpt" --equation "123+456" --all_tokens
+python scripts/attention_explorer.py --ckpt "path/to/model.ckpt" --equation "123+456" --all_tokens
 ```
 
-### 2. [head_ablation.py](./head_ablation.py)
+### 2. [scripts/head_ablation.py](./scripts/head_ablation.py)
 **Main Idea:** Identifies critical attention heads by systematically zeroing them out and measuring the impact on accuracy.
 
 **Main Features:**
@@ -73,11 +102,11 @@ python attention_explorer.py --ckpt "path/to/model.ckpt" --equation "123+456" --
 
 **Example:**
 ```bash
-python head_ablation.py --ckpt "path/to/model.ckpt" --max_batches 20 --output "head_importance.png"
+python scripts/head_ablation.py --ckpt "path/to/model.ckpt" --max_batches 20 --output "head_importance.png"
 ```
 
-### 3. [head_lens.py](./head_lens.py)
-**Main Idea:** Decodes the intermediate outputs of individual attention heads directly into the token space using a "lens" (logit lens or tuned lens). However this ideas is not very interesting.
+### 3. [scripts/head_lens.py](./scripts/head_lens.py)
+**Main Idea:** Decodes the intermediate outputs of individual attention heads directly into the token space using a "lens" (logit lens or tuned lens). However this idea is not very interesting.
 
 **Main Features:**
 - **Per-Head Decoding:** See what each head "predicts" before they are aggregated.
@@ -85,10 +114,10 @@ python head_ablation.py --ckpt "path/to/model.ckpt" --max_batches 20 --output "h
 
 **Example:**
 ```bash
-python head_lens.py --ckpt "path/to/model.ckpt" --equation "789+123" --method logit
+python scripts/head_lens.py --ckpt "path/to/model.ckpt" --equation "789+123" --method logit
 ```
 
-### 4. [head_correlation.py](./head_correlation.py)
+### 4. [scripts/head_correlation.py](./scripts/head_correlation.py)
 **Main Idea:** Analyzes the similarity between different attention heads by computing correlations between their attention patterns.
 
 **Main Features:**
@@ -97,10 +126,10 @@ python head_lens.py --ckpt "path/to/model.ckpt" --equation "789+123" --method lo
 
 **Example:**
 ```bash
-python head_correlation.py --ckpt "path/to/model.ckpt" --output "head_correlation.png"
+python scripts/head_correlation.py --ckpt "path/to/model.ckpt" --output "head_correlation.png"
 ```
 
-### 5. [probe_patterns.py](./probe_patterns.py)
+### 5. [scripts/probe_patterns.py](./scripts/probe_patterns.py)
 **Main Idea:** Runs specific diagnostic tests (e.g., long carry chains) to find systematic model failures or "shortcut" behaviors.
 
 **Main Features:**
@@ -109,10 +138,10 @@ python head_correlation.py --ckpt "path/to/model.ckpt" --output "head_correlatio
 
 **Example:**
 ```bash
-python probe_patterns.py --ckpt "path/to/model.ckpt" --method logit
+python scripts/probe_patterns.py --ckpt "path/to/model.ckpt" --method logit
 ```
 
-### 6. [tuned_lens_addition.py](./tuned_lens_addition.py)
+### 6. [scripts/tuned_lens_addition.py](./scripts/tuned_lens_addition.py)
 **Main Idea:** Implements the Tuned Lens for better decoding of intermediate layer representations.
 
 **Main Features:**
@@ -121,12 +150,12 @@ python probe_patterns.py --ckpt "path/to/model.ckpt" --method logit
 
 **Example:**
 ```bash
-python tuned_lens_addition.py --ckpt "path/to/model.ckpt" --validate --val_samples 100
+python scripts/tuned_lens_addition.py --ckpt "path/to/model.ckpt" --validate --val_samples 100
 ```
 
 ## Analysis & Monitoring
 
-### 1. [search_failures.py](./search_failures.py)
+### 1. [scripts/search_failures.py](./scripts/search_failures.py)
 **Main Idea:** Systematically searches for examples where the model fails, categorizing them by error type (smallest mistake, late correction, etc.).
 
 **Main Features:**
@@ -135,10 +164,10 @@ python tuned_lens_addition.py --ckpt "path/to/model.ckpt" --validate --val_sampl
 
 **Example:**
 ```bash
-python search_failures.py --ckpt "path/to/model.ckpt" --max_batches 50
+python scripts/search_failures.py --ckpt "path/to/model.ckpt" --max_batches 50
 ```
 
-### 2. [pca_embeddings.py](./pca_embeddings.py)
+### 2. [scripts/pca_embeddings.py](./scripts/pca_embeddings.py)
 **Main Idea:** Performs PCA on token embeddings to visualize their structure in 1D, 2D, or 3D.
 
 **Main Features:**
@@ -147,10 +176,10 @@ python search_failures.py --ckpt "path/to/model.ckpt" --max_batches 50
 
 **Example:**
 ```bash
-python pca_embeddings.py --ckpt "path/to/model.ckpt" --dims 2 --output "pca_visualization.png"
+python scripts/pca_embeddings.py --ckpt "path/to/model.ckpt" --dims 2 --output "pca_visualization.png"
 ```
 
-### 3. [plot_heatmap.py](./plot_heatmap.py)
+### 3. [scripts/plot_heatmap.py](./scripts/plot_heatmap.py)
 **Main Idea:** Generates heatmaps from training/validation logs to visualize generalization across digit lengths (L) and operands (N).
 
 **Main Features:**
@@ -159,7 +188,7 @@ python pca_embeddings.py --ckpt "path/to/model.ckpt" --dims 2 --output "pca_visu
 
 **Example:**
 ```bash
-python plot_heatmap.py --csv_path "logs/exp/val_results.csv" --metric val_acc_seq
+python scripts/plot_heatmap.py --csv_path "logs/exp/val_results.csv" --metric val_acc_seq
 ```
 
 ## Key Technical Features

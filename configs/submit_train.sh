@@ -14,12 +14,15 @@ module add cuda/12.4
 # Activate environment
 source .venv_cluster/bin/activate
 
-# WandB login
-export WANDB_API_KEY=bccc3e2d0a4ff78b206521ca8ebc99653d888316
-wandb login $WANDB_API_KEY
+# WandB login (expects WANDB_API_KEY to be set in the environment, e.g. via ~/.bashrc)
+if [ -n "$WANDB_API_KEY" ]; then
+    wandb login "$WANDB_API_KEY"
+else
+    echo "WANDB_API_KEY not set; skipping wandb login"
+fi
 
-# Set python path
-export PYTHONPATH=$PYTHONPATH:$(pwd)
+# Set python path so `addtr` package is importable
+export PYTHONPATH=$PYTHONPATH:$(pwd)/src
 
 # Run training
 python train.py \

@@ -13,8 +13,8 @@ import argparse
 from rich.console import Console
 from rich.table import Table
 
-from model import GPTLightningModule
-from data import AdditionDataModule
+from addtr.model import GPTLightningModule
+from addtr.data import AdditionDataModule
 
 
 class ValidationTableCallback(Callback):
@@ -251,7 +251,7 @@ class ValidationTableCallback(Callback):
 
 
 def print_data_sample(dm, max_digits, debug_data=False, prefix=""):
-    from data import MultiOperandAdditionDataset
+    from addtr.data import MultiOperandAdditionDataset
 
     temp_ds = MultiOperandAdditionDataset(
         dm.hparams.min_train_digits,

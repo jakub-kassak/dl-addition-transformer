@@ -7,8 +7,8 @@ from tqdm import tqdm
 from rich.console import Console
 from rich.table import Table
 
-from model import GPTLightningModule
-from data import AdditionDataModule, construct_addition_batch
+from .model import GPTLightningModule
+from .data import AdditionDataModule, construct_addition_batch
 import math
 
 

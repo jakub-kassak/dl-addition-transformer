@@ -5,7 +5,7 @@ import seaborn as sns
 import numpy as np
 import os
 import math
-from data import construct_addition_batch
+from addtr.data import construct_addition_batch
 
 
 class AttentionExplorer:
@@ -347,16 +347,9 @@ class AttentionExplorer:
             plt.show()
 
 
-def load_model_from_checkpoint(checkpoint_path, model_class):
-    """
-    Helper to load the model.
-    """
-    return model_class.load_from_checkpoint(checkpoint_path)
-
-
 if __name__ == "__main__":
     import argparse
-    from model import GPTLightningModule
+    from addtr.model import GPTLightningModule
 
     parser = argparse.ArgumentParser(
         description="Visualize Transformer Attention for Addition"

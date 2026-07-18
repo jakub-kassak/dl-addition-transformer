@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
-from model import GPTLightningModule
-from data import AdditionDataModule
+from addtr.model import GPTLightningModule
+from addtr.data import AdditionDataModule
 import argparse
 from tqdm import tqdm
 import pandas as pd

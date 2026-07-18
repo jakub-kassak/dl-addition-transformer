@@ -5,8 +5,8 @@ import json
 from rich.console import Console
 from rich.table import Table
 
-from tuned_lens_addition import TunedLens
-from data import construct_addition_batch
+from addtr.lens import TunedLens
+from addtr.data import construct_addition_batch
 
 
 def run_probe(lens, queries, device="cpu", method="logit"):
